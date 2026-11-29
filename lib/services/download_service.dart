@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:dio/dio.dart';
 import 'package:path_provider/path_provider.dart';
@@ -250,42 +249,32 @@ class DownloadService {
     );
   }
 
-  /// Baixa streams do YouTube usando o YoutubeHttpClient nativo em blocos com timeout.
+  /// Baixa streams do YouTube usando o streamsClient nativo com timeout por pacote.
   Future<void> _downloadYoutubeStream({
     required StreamInfo streamInfo,
     required String destPath,
     required String id,
     required void Function(double progress) onProgress,
   }) async {
-    final httpClient = YoutubeHttpClient();
+    final yt = YoutubeExplode();
     final file = File(destPath);
     final sink = file.openWrite();
 
     try {
       final total = streamInfo.size.totalBytes;
-      const chunkSize = 512 * 1024; // 512 KB por bloco
-      var start = 0;
+      var received = 0;
+      final stream = yt.videos.streamsClient
+          .get(streamInfo)
+          .timeout(const Duration(seconds: 25));
 
-      while (start < total) {
+      await for (final data in stream) {
         if (_canceledIds.contains(id)) {
           throw const DownloadException('Download cancelado.');
         }
-
-        final end = math.min(start + chunkSize - 1, total - 1);
-        final chunkStream = httpClient
-            .getStream(streamInfo, start: start, end: end)
-            .timeout(const Duration(seconds: 20));
-
-        await for (final data in chunkStream) {
-          if (_canceledIds.contains(id)) {
-            throw const DownloadException('Download cancelado.');
-          }
-          sink.add(data);
-        }
-
-        start = end + 1;
+        sink.add(data);
+        received += data.length;
         if (total > 0) {
-          onProgress((start / total).clamp(0.0, 1.0));
+          onProgress((received / total).clamp(0.0, 1.0));
         }
       }
       await sink.flush();
@@ -295,7 +284,7 @@ class DownloadService {
       );
     } finally {
       await sink.close();
-      httpClient.close();
+      yt.close();
     }
   }
 
