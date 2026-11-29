@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import '../models/music.dart';
 import 'youtube_service.dart';
@@ -19,13 +20,13 @@ class DownloadException implements Exception {
   String toString() => message;
 }
 
-/// Resultado da verificação de uma URL.
 class UrlCheck {
   final Uri uri;
   final String fileName;
   final MediaKind kind;
   final String extension;
   final int? sizeBytes;
+  final StreamInfo? ytStreamInfo;
 
   const UrlCheck({
     required this.uri,
@@ -33,10 +34,10 @@ class UrlCheck {
     required this.kind,
     required this.extension,
     this.sizeBytes,
+    this.ytStreamInfo,
   });
 }
 
-/// Registro de um download (em andamento ou no histórico).
 class DownloadItem {
   final String id;
   final String url;
@@ -155,6 +156,7 @@ class DownloadService {
   };
 
   final Map<String, CancelToken> _tokens = {};
+  final Set<String> _canceledIds = {};
 
   Future<Directory> _libraryDir() async {
     final base = await getApplicationDocumentsDirectory();
@@ -170,7 +172,6 @@ class DownloadService {
     return cleaned.isEmpty ? 'arquivo' : cleaned;
   }
 
-  /// Verifica se a URL é compatível, sem baixar o conteúdo.
   Future<UrlCheck> checkUrl(String input) async {
     final text = input.trim();
     final uri = Uri.tryParse(text);
@@ -191,6 +192,7 @@ class DownloadService {
           kind: MediaKind.audio,
           extension: info.extension,
           sizeBytes: info.sizeBytes,
+          ytStreamInfo: info.streamInfo,
         );
       } on YoutubeServiceException catch (e) {
         throw DownloadException(e.message);
@@ -219,7 +221,6 @@ class DownloadService {
 
     final mime = contentType?.split(';').first.trim();
 
-    // Extensão pelo nome no link; se não houver, pelo tipo do conteúdo.
     var name = uri.pathSegments.isNotEmpty ? uri.pathSegments.last : '';
     var ext = '';
     final dot = name.lastIndexOf('.');
@@ -247,8 +248,6 @@ class DownloadService {
     );
   }
 
-  /// Baixa o arquivo verificado. [onUpdate] recebe o progresso (0 a 1).
-  /// Ao concluir, devolve o item e a [Music] pronta para a biblioteca.
   Future<({DownloadItem item, Music music})> download(
     UrlCheck check, {
     void Function(DownloadItem item)? onUpdate,
@@ -272,23 +271,44 @@ class DownloadService {
     _tokens[id] = token;
 
     try {
-      await _dio.download(
-        check.uri.toString(),
-        destPath,
-        cancelToken: token,
-        options: Options(
-          headers: {
-            "User-Agent": "com.google.android.apps.youtube.vr.oculus/1.56.21 (Linux; U; Android 12L; Quest 3 Build/SQ3A.220605.009.A1) gzip",
-            "Accept": "*/*",
-            "Connection": "keep-alive",
+      if (check.ytStreamInfo != null) {
+        final yt = YoutubeExplode();
+        IOSink? sink;
+        try {
+          final stream = yt.videos.streamsClient.get(check.ytStreamInfo!);
+          final file = File(destPath);
+          sink = file.openWrite();
+          final total = check.sizeBytes ?? check.ytStreamInfo!.size.totalBytes;
+          var received = 0;
+
+          await for (final chunk in stream) {
+            if (_canceledIds.contains(id)) {
+              throw const DownloadException('Download cancelado.');
+            }
+            sink.add(chunk);
+            received += chunk.length;
+            if (total > 0) {
+              item = item.copyWith(progress: (received / total).clamp(0.0, 1.0));
+              onUpdate?.call(item);
+            }
+          }
+          await sink.flush();
+        } finally {
+          await sink?.close();
+          yt.close();
+        }
+      } else {
+        await _dio.download(
+          check.uri.toString(),
+          destPath,
+          cancelToken: token,
+          onReceiveProgress: (received, total) {
+            if (total <= 0) return;
+            item = item.copyWith(progress: received / total);
+            onUpdate?.call(item);
           },
-        ),
-        onReceiveProgress: (received, total) {
-          if (total <= 0) return;
-          item = item.copyWith(progress: received / total);
-          onUpdate?.call(item);
-        },
-      );
+        );
+      }
 
       item = item.copyWith(
         status: DownloadStatus.completed,
@@ -312,61 +332,65 @@ class DownloadService {
       );
 
       return (item: item, music: music);
-    } on DioException catch (e) {
-      await _deletePartial(destPath);
-      final canceled = CancelToken.isCancel(e);
+    } on DownloadException catch (e) {
       item = item.copyWith(
-        status: canceled ? DownloadStatus.canceled : DownloadStatus.failed,
-        error: canceled ? null : 'Falha no download. Tente novamente.',
+        status: _canceledIds.contains(id)
+            ? DownloadStatus.canceled
+            : DownloadStatus.failed,
+        error: e.message,
       );
       onUpdate?.call(item);
       await _saveToHistory(item);
-      throw DownloadException(
-        canceled ? 'Download cancelado.' : 'Falha no download. Tente novamente.',
+      rethrow;
+    } on DioException catch (e) {
+      final canceled = CancelToken.isCancel(e);
+      item = item.copyWith(
+        status: canceled ? DownloadStatus.canceled : DownloadStatus.failed,
+        error: canceled ? 'Download cancelado.' : 'Falha no download. Tente novamente.',
       );
+      onUpdate?.call(item);
+      await _saveToHistory(item);
+      throw DownloadException(item.error!);
+    } catch (e) {
+      item = item.copyWith(
+        status: DownloadStatus.failed,
+        error: 'Erro no download: $e',
+      );
+      onUpdate?.call(item);
+      await _saveToHistory(item);
+      throw DownloadException(item.error!);
     } finally {
       _tokens.remove(id);
+      _canceledIds.remove(id);
     }
   }
 
-  /// Cancela um download em andamento.
   void cancel(String id) {
-    _tokens[id]?.cancel('Cancelado pelo usuário');
-  }
-
-  Future<void> _deletePartial(String path) async {
-    try {
-      final file = File(path);
-      if (await file.exists()) await file.delete();
-    } catch (_) {
-      // Ignora: não deve quebrar o fluxo.
-    }
+    _canceledIds.add(id);
+    _tokens[id]?.cancel();
   }
 
   Future<List<DownloadItem>> loadHistory() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_historyKey);
     if (raw == null || raw.isEmpty) return [];
-
-    try {
-      final list = jsonDecode(raw) as List<dynamic>;
-      return list
-          .map((e) => DownloadItem.fromJson(e as Map<String, dynamic>))
-          .toList();
-    } catch (_) {
-      return [];
-    }
+    final list = jsonDecode(raw) as List<dynamic>;
+    return list
+        .map((e) => DownloadItem.fromJson(e as Map<String, dynamic>))
+        .toList();
   }
 
   Future<void> _saveToHistory(DownloadItem item) async {
     final history = await loadHistory();
-    final updated = [item, ...history.where((h) => h.id != item.id)];
-    final limited = updated.take(100).toList();
-
+    history.removeWhere((e) => e.id == item.id);
+    history.insert(0, item);
+    if (history.length > 50) {
+      history.removeRange(50, history.length);
+    }
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       _historyKey,
-      jsonEncode(limited.map((e) => e.toJson()).toList()),
+      jsonEncode(history.map((e) => e.toJson()).toList()),
     );
   }
 
@@ -375,3 +399,4 @@ class DownloadService {
     await prefs.remove(_historyKey);
   }
 }
+

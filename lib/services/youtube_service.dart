@@ -52,7 +52,6 @@ class YoutubeService {
     }
   }
 
-  /// Tenta extrair o manifesto usando clientes que não exigem PO Token.
   static Future<StreamManifest> _getWorkingManifest(
     YoutubeExplode yt,
     String videoId,
@@ -181,3 +180,4 @@ class YoutubeService {
 
   static bool isYoutubeLink(String input) => extractVideoId(input) != null;
 }
+
