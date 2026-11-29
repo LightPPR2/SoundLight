@@ -304,8 +304,7 @@ class _VideoSurfaceState extends State<_VideoSurface> {
   final AudioPlayerService _audio = AudioPlayerService.instance;
 
   VideoPlayerController? _controller;
-  StreamSubscription<bool>? _playingSub;
-  StreamSubscription<Duration>? _positionSub;
+  Timer? _syncTimer;
   int _generation = 0;
   bool _failed = false;
 
@@ -326,31 +325,28 @@ class _VideoSurfaceState extends State<_VideoSurface> {
 
   Future<void> _init() async {
     final generation = ++_generation;
-    final controller = VideoPlayerController.file(File(widget.music.path));
+    final controller = VideoPlayerController.file(
+      File(widget.music.path),
+      videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
+    );
 
     try {
       await controller.initialize();
       await controller.setVolume(0);
 
-      // Outro vídeo foi escolhido ou a tela fechou durante o carregamento.
       if (generation != _generation || !mounted) {
         await controller.dispose();
         return;
       }
 
+      _controller = controller;
       await controller.seekTo(_audio.player.position);
       if (_audio.isPlaying) await controller.play();
 
-      _controller = controller;
-
-      _playingSub = _audio.playingStream.listen((playing) {
-        if (playing) {
-          controller.play();
-        } else {
-          controller.pause();
-        }
-      });
-
+      _syncTimer = Timer.periodic(
+        const Duration(milliseconds: 400),
+        (_) => _sync(controller),
+      );
 
       if (mounted) setState(() => _failed = false);
     } catch (_) {
@@ -361,12 +357,27 @@ class _VideoSurfaceState extends State<_VideoSurface> {
     }
   }
 
+  /// Mantém a imagem alinhada com o áudio sem ficar dando seek toda hora.
+  void _sync(VideoPlayerController controller) {
+    if (!mounted || !controller.value.isInitialized) return;
+
+    final audioPlaying = _audio.isPlaying;
+    if (audioPlaying && !controller.value.isPlaying) {
+      controller.play();
+    } else if (!audioPlaying && controller.value.isPlaying) {
+      controller.pause();
+    }
+
+    final drift = (controller.value.position - _audio.player.position)
+        .inMilliseconds
+        .abs();
+    if (drift > 2500) controller.seekTo(_audio.player.position);
+  }
+
   void _teardown() {
     _generation++;
-    _playingSub?.cancel();
-    _positionSub?.cancel();
-    _playingSub = null;
-    _positionSub = null;
+    _syncTimer?.cancel();
+    _syncTimer = null;
     _controller?.dispose();
     _controller = null;
     _failed = false;
