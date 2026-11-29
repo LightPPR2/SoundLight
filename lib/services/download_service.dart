@@ -182,10 +182,19 @@ class DownloadService {
     }
 
     if (YoutubeService.isYoutubeLink(text)) {
-      throw const DownloadException(
-        'Links do YouTube não podem ser baixados. '
-        'Use a aba YouTube para assistir no player oficial.',
-      );
+      try {
+        final info = await YoutubeService.getStreamInfo(text);
+        final safeTitle = _sanitize(info.title);
+        return UrlCheck(
+          uri: info.streamUri,
+          fileName: '$safeTitle.${info.extension}',
+          kind: MediaKind.audio,
+          extension: info.extension,
+          sizeBytes: info.sizeBytes,
+        );
+      } on YoutubeServiceException catch (e) {
+        throw DownloadException(e.message);
+      }
     }
 
     String? contentType;

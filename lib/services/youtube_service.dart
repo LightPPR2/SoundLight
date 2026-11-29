@@ -27,10 +27,9 @@ class YoutubeServiceException implements Exception {
 class YoutubeService {
   YoutubeService();
 
-  /// Mantido como true para compatibilidade caso a UI verifique antes de buscar.
   bool get hasApiKey => true;
 
-  /// Pesquisa vídeos diretamente via youtube_explode_dart (sem precisar de API Key).
+  /// Pesquisa vídeos diretamente via youtube_explode_dart (sem API Key).
   Future<List<YoutubeVideo>> search(String query, {int maxResults = 15}) async {
     final text = query.trim();
     if (text.isEmpty) return [];
@@ -55,13 +54,13 @@ class YoutubeService {
     }
   }
 
-  /// Extrai a URL direta de áudio e metadados de um vídeo do YouTube localmente.
+  /// Extrai a URL direta de áudio ou vídeo do YouTube localmente.
   static Future<({
     Uri streamUri,
     String title,
     String extension,
     int sizeBytes,
-  })> getAudioStreamInfo(String input) async {
+  })> getStreamInfo(String input, {bool isVideo = false}) async {
     final videoId = extractVideoId(input);
     if (videoId == null) {
       throw const YoutubeServiceException('Link do YouTube inválido.');
@@ -75,10 +74,26 @@ class YoutubeService {
         ytClients: [YoutubeApiClient.androidVr, YoutubeApiClient.ios],
       );
 
+      if (isVideo) {
+        final muxedStreams = manifest.muxed.toList();
+        if (muxedStreams.isEmpty) {
+          throw const YoutubeServiceException(
+            'Nenhum fluxo de vídeo encontrado.',
+          );
+        }
+        final bestVideo = muxedStreams.withHighestBitrate();
+        return (
+          streamUri: bestVideo.url,
+          title: video.title,
+          extension: 'mp4',
+          sizeBytes: bestVideo.size.totalBytes,
+        );
+      }
+
       final audioStreams = manifest.audioOnly.toList();
       if (audioStreams.isEmpty) {
         throw const YoutubeServiceException(
-          'Nenhum fluxo de áudio encontrado para este vídeo.',
+          'Nenhum fluxo de áudio encontrado.',
         );
       }
 
@@ -86,23 +101,23 @@ class YoutubeService {
           .where((s) => s.container.name.toLowerCase() == 'mp4')
           .toList();
 
-      final bestStream = m4aStreams.isNotEmpty
+      final bestAudio = m4aStreams.isNotEmpty
           ? m4aStreams.withHighestBitrate()
           : audioStreams.withHighestBitrate();
 
-      final ext = bestStream.container.name.toLowerCase() == 'mp4'
+      final ext = bestAudio.container.name.toLowerCase() == 'mp4'
           ? 'm4a'
-          : bestStream.container.name.toLowerCase();
+          : bestAudio.container.name.toLowerCase();
 
       return (
-        streamUri: bestStream.url,
+        streamUri: bestAudio.url,
         title: video.title,
         extension: ext,
-        sizeBytes: bestStream.size.totalBytes,
+        sizeBytes: bestAudio.size.totalBytes,
       );
     } catch (e) {
       if (e is YoutubeServiceException) rethrow;
-      throw YoutubeServiceException('Falha ao extrair áudio do YouTube: $e');
+      throw YoutubeServiceException('Falha ao extrair mídia do YouTube: $e');
     } finally {
       yt.close();
     }
@@ -133,7 +148,7 @@ class YoutubeService {
     final segments = uri.pathSegments;
     if (segments.length >= 2 &&
         const ['embed', 'shorts', 'live'].contains(segments.first)) {
-      final id = segments[1];
+      final id = segments;
       if (RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(id)) return id;
     }
 
@@ -143,4 +158,3 @@ class YoutubeService {
   /// Indica se o texto é um link (ou ID) válido do YouTube.
   static bool isYoutubeLink(String input) => extractVideoId(input) != null;
 }
-
