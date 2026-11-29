@@ -67,6 +67,7 @@ class BottomNav extends StatelessWidget {
               label: 'Downloads',
             ),
             NavigationDestination(
+              key: const ValueKey('nav-playlists'),
               icon: Icon(Icons.queue_music_rounded),
               label: 'Playlists',
             ),
