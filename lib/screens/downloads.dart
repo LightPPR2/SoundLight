@@ -38,7 +38,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
   }
 
   Future<void> _loadHistory() async {
-    final history = await _downloads.loadHistory();
+    final history = List<DownloadItem>.from(await _downloads.loadHistory());
     if (!mounted) return;
     setState(() => _history = history);
   }
