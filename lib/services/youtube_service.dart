@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 class YoutubeVideo {
@@ -52,7 +53,24 @@ class YoutubeService {
     }
   }
 
-  /// Extrai os metadados e o StreamInfo mantendo o YoutubeExplode pronto para baixar.
+  /// Busca o título via oEmbed oficial sem abrir a página /watch (evita rate limit).
+  static Future<String> _fetchTitleSafe(String videoId) async {
+    try {
+      final dio = Dio();
+      final res = await dio.get<Map<String, dynamic>>(
+        'https://youtube.com',
+        queryParameters: {
+          'url': 'https://youtube.com',
+          'format': 'json',
+        },
+        options: Options(receiveTimeout: const Duration(seconds: 8)),
+      );
+      final title = res.data?['title'] as String?;
+      if (title != null && title.trim().isNotEmpty) return title.trim();
+    } catch (_) {}
+    return 'youtube_$videoId';
+  }
+
   static Future<({
     Uri streamUri,
     String title,
@@ -67,9 +85,8 @@ class YoutubeService {
 
     final yt = YoutubeExplode();
     try {
-      final video = await yt.videos.get(videoId);
+      final title = await _fetchTitleSafe(videoId);
 
-      // Tenta clientes que funcionam sem PO Token
       final clients = [
         YoutubeApiClient.androidVr,
         YoutubeApiClient.tv,
@@ -94,7 +111,7 @@ class YoutubeService {
 
       if (manifest == null) {
         throw YoutubeServiceException(
-          'Bloqueado pelo YouTube: $lastError',
+          'Não foi possível obter os fluxos do YouTube: $lastError',
         );
       }
 
@@ -108,7 +125,7 @@ class YoutubeService {
         final bestVideo = muxedStreams.withHighestBitrate();
         return (
           streamUri: bestVideo.url,
-          title: video.title,
+          title: title,
           extension: 'mp4',
           sizeBytes: bestVideo.size.totalBytes,
           streamInfo: bestVideo as StreamInfo,
@@ -136,7 +153,7 @@ class YoutubeService {
 
       return (
         streamUri: bestAudio.url,
-        title: video.title,
+        title: title,
         extension: ext,
         sizeBytes: bestAudio.size.totalBytes,
         streamInfo: bestAudio as StreamInfo,
