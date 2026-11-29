@@ -62,9 +62,11 @@ class _HomeScreenState extends State<HomeScreen> {
               ? '1 arquivo importado.'
               : '${imported.length} arquivos importados.',
         );
+      } else {
+        _showMessage('Nenhum arquivo foi selecionado.');
       }
-    } catch (_) {
-      _showMessage('Não foi possível importar os arquivos.');
+    } catch (error) {
+      _showMessage(error.toString().replaceFirst('Exception: ', ''));
     } finally {
       if (mounted) setState(() => _importing = false);
     }
