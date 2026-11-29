@@ -52,12 +52,13 @@ class YoutubeService {
     }
   }
 
+  /// Extrai os metadados e o StreamInfo mantendo o YoutubeExplode pronto para baixar.
   static Future<({
     Uri streamUri,
     String title,
     String extension,
     int sizeBytes,
-    String userAgent,
+    StreamInfo streamInfo,
   })> getStreamInfo(String input, {bool isVideo = false}) async {
     final videoId = extractVideoId(input);
     if (videoId == null) {
@@ -68,36 +69,23 @@ class YoutubeService {
     try {
       final video = await yt.videos.get(videoId);
 
-      final candidates = [
-        (
-          client: YoutubeApiClient.androidVr,
-          ua: 'com.google.android.apps.youtube.vr.oculus/1.56.21 (Linux; U; Android 12L; Quest 3 Build/SQ3A.220605.009.A1) gzip',
-        ),
-        (
-          client: YoutubeApiClient.tv,
-          ua: 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version',
-        ),
-        (
-          client: YoutubeApiClient.safari,
-          ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15',
-        ),
-        (
-          client: YoutubeApiClient.android,
-          ua: 'com.google.android.youtube/19.29.37 (Linux; U; Android 14; en_US) gzip',
-        ),
+      // Tenta clientes que funcionam sem PO Token
+      final clients = [
+        YoutubeApiClient.androidVr,
+        YoutubeApiClient.tv,
+        YoutubeApiClient.safari,
+        YoutubeApiClient.android,
       ];
 
       StreamManifest? manifest;
-      String selectedUa = candidates.first.ua;
       Object? lastError;
 
-      for (final item in candidates) {
+      for (final client in clients) {
         try {
           manifest = await yt.videos.streamsClient.getManifest(
             videoId,
-            ytClients: [item.client],
+            ytClients: [client],
           );
-          selectedUa = item.ua;
           break;
         } catch (e) {
           lastError = e;
@@ -106,7 +94,7 @@ class YoutubeService {
 
       if (manifest == null) {
         throw YoutubeServiceException(
-          'Bloqueado pelo YouTube em todos os clientes: $lastError',
+          'Bloqueado pelo YouTube: $lastError',
         );
       }
 
@@ -114,7 +102,7 @@ class YoutubeService {
         final muxedStreams = manifest.muxed.toList();
         if (muxedStreams.isEmpty) {
           throw const YoutubeServiceException(
-            'Nenhum fluxo de vídeo encontrado.',
+            'Nenhum fluxo de vídeo MP4 encontrado.',
           );
         }
         final bestVideo = muxedStreams.withHighestBitrate();
@@ -123,7 +111,7 @@ class YoutubeService {
           title: video.title,
           extension: 'mp4',
           sizeBytes: bestVideo.size.totalBytes,
-          userAgent: selectedUa,
+          streamInfo: bestVideo as StreamInfo,
         );
       }
 
@@ -151,11 +139,11 @@ class YoutubeService {
         title: video.title,
         extension: ext,
         sizeBytes: bestAudio.size.totalBytes,
-        userAgent: selectedUa,
+        streamInfo: bestAudio as StreamInfo,
       );
     } catch (e) {
       if (e is YoutubeServiceException) rethrow;
-      throw YoutubeServiceException('Falha ao extrair mídia do YouTube: $e');
+      throw YoutubeServiceException('Falha ao extrair mídia: $e');
     } finally {
       yt.close();
     }

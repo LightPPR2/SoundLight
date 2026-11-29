@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -5,6 +6,7 @@ import 'dart:math' as math;
 import 'package:dio/dio.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import '../models/music.dart';
 import 'youtube_service.dart';
@@ -20,15 +22,13 @@ class DownloadException implements Exception {
   String toString() => message;
 }
 
-/// Resultado da verificação de uma URL.
 class UrlCheck {
   final Uri uri;
   final String fileName;
   final MediaKind kind;
   final String extension;
   final int? sizeBytes;
-  final String? customUserAgent;
-  final bool isYoutubeStream;
+  final StreamInfo? ytStreamInfo;
 
   const UrlCheck({
     required this.uri,
@@ -36,12 +36,10 @@ class UrlCheck {
     required this.kind,
     required this.extension,
     this.sizeBytes,
-    this.customUserAgent,
-    this.isYoutubeStream = false,
+    this.ytStreamInfo,
   });
 }
 
-/// Registro de um download (em andamento ou no histórico).
 class DownloadItem {
   final String id;
   final String url;
@@ -176,7 +174,6 @@ class DownloadService {
     return cleaned.isEmpty ? 'arquivo' : cleaned;
   }
 
-  /// Verifica se a URL é compatível, sem baixar o conteúdo.
   Future<UrlCheck> checkUrl(String input, {bool isVideo = false}) async {
     final text = input.trim();
     final uri = Uri.tryParse(text);
@@ -197,8 +194,7 @@ class DownloadService {
           kind: isVideo ? MediaKind.video : MediaKind.audio,
           extension: info.extension,
           sizeBytes: info.sizeBytes,
-          customUserAgent: info.userAgent,
-          isYoutubeStream: true,
+          ytStreamInfo: info.streamInfo,
         );
       } on YoutubeServiceException catch (e) {
         throw DownloadException(e.message);
@@ -254,60 +250,55 @@ class DownloadService {
     );
   }
 
-  /// Baixa streams do YouTube em blocos (Range requests) para contornar throttling.
-  Future<void> _downloadChunked({
-    required Uri uri,
+  /// Baixa streams do YouTube usando o YoutubeHttpClient nativo em blocos com timeout.
+  Future<void> _downloadYoutubeStream({
+    required StreamInfo streamInfo,
     required String destPath,
-    required int totalBytes,
-    required String userAgent,
-    required CancelToken token,
     required String id,
     required void Function(double progress) onProgress,
   }) async {
-    const int chunkSize = 1024 * 1024; // 1 MB por requisição
+    final httpClient = YoutubeHttpClient();
     final file = File(destPath);
     final sink = file.openWrite();
-    var received = 0;
 
     try {
-      while (received < totalBytes) {
-        if (_canceledIds.contains(id) || token.isCancelled) {
+      final total = streamInfo.size.totalBytes;
+      const chunkSize = 512 * 1024; // 512 KB por bloco
+      var start = 0;
+
+      while (start < total) {
+        if (_canceledIds.contains(id)) {
           throw const DownloadException('Download cancelado.');
         }
 
-        final end = math.min(received + chunkSize - 1, totalBytes - 1);
-        final response = await _dio.get<List<int>>(
-          uri.toString(),
-          cancelToken: token,
-          options: Options(
-            responseType: ResponseType.bytes,
-            receiveTimeout: const Duration(seconds: 25),
-            sendTimeout: const Duration(seconds: 15),
-            headers: {
-              'User-Agent': userAgent,
-              'Range': 'bytes=$received-$end',
-              'Accept': '*/*',
-              'Connection': 'keep-alive',
-            },
-          ),
-        );
+        final end = math.min(start + chunkSize - 1, total - 1);
+        final chunkStream = httpClient
+            .getStream(streamInfo, start: start, end: end)
+            .timeout(const Duration(seconds: 20));
 
-        final bytes = response.data;
-        if (bytes == null || bytes.isEmpty) {
-          throw const DownloadException('Resposta vazia do servidor.');
+        await for (final data in chunkStream) {
+          if (_canceledIds.contains(id)) {
+            throw const DownloadException('Download cancelado.');
+          }
+          sink.add(data);
         }
 
-        sink.add(bytes);
-        received += bytes.length;
-        onProgress((received / totalBytes).clamp(0.0, 1.0));
+        start = end + 1;
+        if (total > 0) {
+          onProgress((start / total).clamp(0.0, 1.0));
+        }
       }
       await sink.flush();
+    } on TimeoutException {
+      throw const DownloadException(
+        'Tempo esgotado na conexão com o YouTube. Tente novamente.',
+      );
     } finally {
       await sink.close();
+      httpClient.close();
     }
   }
 
-  /// Baixa o arquivo verificado. [onUpdate] recebe o progresso (0 a 1).
   Future<({DownloadItem item, Music music})> download(
     UrlCheck check, {
     void Function(DownloadItem item)? onUpdate,
@@ -331,16 +322,10 @@ class DownloadService {
     _tokens[id] = token;
 
     try {
-      if (check.isYoutubeStream &&
-          check.sizeBytes != null &&
-          check.sizeBytes! > 0) {
-        await _downloadChunked(
-          uri: check.uri,
+      if (check.ytStreamInfo != null) {
+        await _downloadYoutubeStream(
+          streamInfo: check.ytStreamInfo!,
           destPath: destPath,
-          totalBytes: check.sizeBytes!,
-          userAgent: check.customUserAgent ??
-              'com.google.android.apps.youtube.vr.oculus/1.56.21 (Linux; U; Android 12L; Quest 3 Build/SQ3A.220605.009.A1) gzip',
-          token: token,
           id: id,
           onProgress: (p) {
             item = item.copyWith(progress: p);
@@ -349,35 +334,32 @@ class DownloadService {
         );
       } else {
         await _dio.download(
-check.uri.toString(),
-destPath,
-cancelToken: token,
-options: Options(
-receiveTimeout: const Duration(seconds: 30),
-headers: check.customUserAgent != null
-? {'User-Agent': check.customUserAgent!}
-: null,
-),
-onReceiveProgress: (received, total) {
-if (total <= 0) return;
-item = item.copyWith(progress: received / total);
-onUpdate?.call(item);
-},
-);
-}
-item = item.copyWith(
-status: DownloadStatus.completed,
-progress: 1,
-filePath: destPath,
-);
-onUpdate?.call(item);
-await _saveToHistory(item);
-final dot = check.fileName.lastIndexOf('.');
-final title = (dot > 0 ? check.fileName.substring(0, dot) : check.fileName)
-.replaceAll('_', ' ')
-.trim();
-final music = Music(
-id: destPath,
+          check.uri.toString(),
+          destPath,
+          cancelToken: token,
+          onReceiveProgress: (received, total) {
+            if (total <= 0) return;
+            item = item.copyWith(progress: received / total);
+            onUpdate?.call(item);
+          },
+        );
+      }
+
+      item = item.copyWith(
+        status: DownloadStatus.completed,
+        progress: 1,
+        filePath: destPath,
+      );
+      onUpdate?.call(item);
+      await _saveToHistory(item);
+
+      final dot = check.fileName.lastIndexOf('.');
+      final title = (dot > 0 ? check.fileName.substring(0, dot) : check.fileName)
+          .replaceAll('_', ' ')
+          .trim();
+
+      final music = Music(
+        id: destPath,
 title: title,
 path: destPath,
 source: MusicSource.local,
@@ -400,7 +382,7 @@ item = item.copyWith(
 status: canceled ? DownloadStatus.canceled : DownloadStatus.failed,
 error: canceled
 ? 'Download cancelado.'
-: 'Falha no download. Tente novamente.',
+: 'Falha no download (${e.response?.statusCode ?? "rede"}).',
 );
 onUpdate?.call(item);
 await _saveToHistory(item);
