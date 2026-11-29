@@ -1,0 +1,36 @@
+name: soundlight
+description: Aplicativo de música e vídeos com player integrado, importação de arquivos locais, integração com YouTube e biblioteca offline.
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.0.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # Áudio e segundo plano
+  just_audio: ^0.9.40
+  audio_service: ^0.18.15
+  audio_session: ^0.1.21
+
+  # Arquivos e armazenamento
+  file_picker: ^8.1.2
+  path_provider: ^2.1.4
+  shared_preferences: ^2.3.2
+
+  # Vídeo e YouTube
+  video_player: ^2.9.2
+  youtube_player_iframe: ^5.2.1
+
+  # Downloads
+  dio: ^5.7.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+
+flutter:
+  uses-material-design: true
