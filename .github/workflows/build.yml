@@ -35,6 +35,45 @@ jobs:
           cp /tmp/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
           find android/app/src/main -name "MainActivity.*" -delete
 
+      - name: Configurar Android SDK 36
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" "platforms;android-36"
+
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import re
+
+          files = list(Path("android/app").glob("build.gradle*"))
+
+          if not files:
+              raise SystemExit("ERRO: arquivo build.gradle não encontrado")
+
+          for path in files:
+              content = path.read_text()
+
+              content = re.sub(
+                  r'(?m)^(\s*compileSdk\s*=\s*)(?:flutter\.compileSdkVersion|\d+)',
+                  r'\g<1>36',
+                  content
+              )
+
+              content = re.sub(
+                  r'(?m)^(\s*compileSdkVersion\s+)(?:flutter\.compileSdkVersion|\d+)',
+                  r'\g<1>36',
+                  content
+              )
+
+              content = re.sub(
+                  r'(?m)^(\s*compileSdk\s+)(?:flutter\.compileSdkVersion|\d+)',
+                  r'\g<1>36',
+                  content
+              )
+
+              path.write_text(content)
+              print(f"SDK 36 configurado em {path}")
+          PYTHON
+
       - name: Instalar dependências
         run: flutter pub get
 
