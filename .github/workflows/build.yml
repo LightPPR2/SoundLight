@@ -39,7 +39,6 @@ jobs:
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
       - name: Executar testes
-        continue-on-error: true
         run: flutter test
 
       - name: Compilar APK release
