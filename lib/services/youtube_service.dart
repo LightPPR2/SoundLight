@@ -1,6 +1,5 @@
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
-/// Resultado de pesquisa do YouTube (apenas metadados).
 class YoutubeVideo {
   final String id;
   final String title;
@@ -29,7 +28,6 @@ class YoutubeService {
 
   bool get hasApiKey => true;
 
-  /// Pesquisa vídeos diretamente via youtube_explode_dart (sem API Key).
   Future<List<YoutubeVideo>> search(String query, {int maxResults = 15}) async {
     final text = query.trim();
     if (text.isEmpty) return [];
@@ -54,12 +52,40 @@ class YoutubeService {
     }
   }
 
-  /// Extrai a URL direta de áudio ou vídeo do YouTube localmente.
+  /// Tenta extrair o manifesto usando clientes que não exigem PO Token.
+  static Future<StreamManifest> _getWorkingManifest(
+    YoutubeExplode yt,
+    String videoId,
+  ) async {
+    final clientsToTry = [
+      [YoutubeApiClient.androidVr],
+      [YoutubeApiClient.tv],
+      [YoutubeApiClient.safari],
+      [YoutubeApiClient.android],
+    ];
+
+    Object? lastError;
+    for (final clientList in clientsToTry) {
+      try {
+        return await yt.videos.streamsClient.getManifest(
+          videoId,
+          ytClients: clientList,
+        );
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    throw YoutubeServiceException(
+      'Bloqueado pelo YouTube em todos os clientes: $lastError',
+    );
+  }
+
   static Future<({
     Uri streamUri,
     String title,
     String extension,
     int sizeBytes,
+    StreamInfo streamInfo,
   })> getStreamInfo(String input, {bool isVideo = false}) async {
     final videoId = extractVideoId(input);
     if (videoId == null) {
@@ -69,10 +95,7 @@ class YoutubeService {
     final yt = YoutubeExplode();
     try {
       final video = await yt.videos.get(videoId);
-      final manifest = await yt.videos.streamsClient.getManifest(
-        videoId,
-        ytClients: [YoutubeApiClient.androidVr, YoutubeApiClient.ios],
-      );
+      final manifest = await _getWorkingManifest(yt, videoId);
 
       if (isVideo) {
         final muxedStreams = manifest.muxed.toList();
@@ -87,6 +110,7 @@ class YoutubeService {
           title: video.title,
           extension: 'mp4',
           sizeBytes: bestVideo.size.totalBytes,
+          streamInfo: bestVideo as StreamInfo,
         );
       }
 
@@ -114,6 +138,7 @@ class YoutubeService {
         title: video.title,
         extension: ext,
         sizeBytes: bestAudio.size.totalBytes,
+        streamInfo: bestAudio as StreamInfo,
       );
     } catch (e) {
       if (e is YoutubeServiceException) rethrow;
@@ -123,7 +148,6 @@ class YoutubeService {
     }
   }
 
-  /// Extrai o ID do vídeo de um link do YouTube. Retorna null se não for válido.
   static String? extractVideoId(String input) {
     final text = input.trim();
 
@@ -148,13 +172,12 @@ class YoutubeService {
     final segments = uri.pathSegments;
     if (segments.length >= 2 &&
         const ['embed', 'shorts', 'live'].contains(segments.first)) {
-      final id = segments[1];
+      final id = segments;
       if (RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(id)) return id;
     }
 
     return null;
   }
 
-  /// Indica se o texto é um link (ou ID) válido do YouTube.
   static bool isYoutubeLink(String input) => extractVideoId(input) != null;
 }

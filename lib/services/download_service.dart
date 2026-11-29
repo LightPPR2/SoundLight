@@ -276,6 +276,13 @@ class DownloadService {
         check.uri.toString(),
         destPath,
         cancelToken: token,
+        options: Options(
+          headers: {
+            "User-Agent": "com.google.android.apps.youtube.vr.oculus/1.56.21 (Linux; U; Android 12L; Quest 3 Build/SQ3A.220605.009.A1) gzip",
+            "Accept": "*/*",
+            "Connection": "keep-alive",
+          },
+        ),
         onReceiveProgress: (received, total) {
           if (total <= 0) return;
           item = item.copyWith(progress: received / total);
