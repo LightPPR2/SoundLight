@@ -62,6 +62,22 @@ class _MainShellState extends State<MainShell> {
 
   int _currentIndex = 0;
 
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final err = AudioPlayerService.initError;
+      if (err != null && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 30),
+            content: Text('Erro na notificação: $err'),
+          ),
+        );
+      }
+    });
+  }
+
   void _goTo(int index) {
     setState(() => _currentIndex = index);
   }

@@ -20,6 +20,9 @@ class AudioPlayerService {
 
   static final AudioPlayerService instance = AudioPlayerService._();
 
+  /// Erro da inicialização da notificação (para diagnóstico).
+  static String? initError;
+
   /// Equalizador nativo do Android. Nulo em outras plataformas.
   final AndroidEqualizer? _equalizer;
 
@@ -114,8 +117,8 @@ class AudioPlayerService {
           androidNotificationOngoing: true,
         ),
       );
-    } catch (_) {
-      // Mantém o app funcionando sem notificação.
+    } catch (e) {
+      initError = e.toString();
     }
   }
 
