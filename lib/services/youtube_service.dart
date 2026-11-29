@@ -172,7 +172,7 @@ class YoutubeService {
     final segments = uri.pathSegments;
     if (segments.length >= 2 &&
         const ['embed', 'shorts', 'live'].contains(segments.first)) {
-      final id = segments;
+      final id = segments.elementAt(1);
       if (RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(id)) return id;
     }
 
