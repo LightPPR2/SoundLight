@@ -28,26 +28,40 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Gerar projeto android e preservar o manifest
+      - name: Gerar projeto Android
         run: |
           cp android/app/src/main/AndroidManifest.xml /tmp/AndroidManifest.xml
           flutter create --platforms=android --project-name soundlight --org com.soundlight .
           cp /tmp/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
           find android/app/src/main -name "MainActivity.*" -delete
 
-      - name: Configurar Android SDK 36
+      - name: Restaurar cache do Android NDK
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.ANDROID_HOME }}/ndk
+          key: android-ndk-r28c-${{ runner.os }}
+
+      - name: Instalar dependências
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKMANAGER" "platforms;android-36"
+
+          yes | "$SDKMANAGER" --licenses || true
+
+          "$SDKMANAGER" --install \
+            "platforms;android-36" \
+            "ndk;28.2.13676358"
+
+          flutter pub get
 
           python3 - <<'PYTHON'
           from pathlib import Path
           import re
 
-          files = list(Path("android/app").glob("build.gradle*"))
+          root = Path.home() / ".pub-cache/hosted/pub.dev"
+          files = list(root.glob("file_picker-*/android/build.gradle*"))
 
           if not files:
-              raise SystemExit("ERRO: arquivo build.gradle não encontrado")
+              raise SystemExit("ERRO: build.gradle do file_picker não encontrado")
 
           for path in files:
               content = path.read_text()
@@ -71,23 +85,14 @@ jobs:
               )
 
               path.write_text(content)
-              print(f"SDK 36 configurado em {path}")
+              print(f"file_picker atualizado para SDK 36: {path}")
           PYTHON
-
-      - name: Instalar dependências
-        run: flutter pub get
 
       - name: Analisar código
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
       - name: Executar testes
         run: flutter test
-
-      - name: Restaurar cache do Android NDK
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.ANDROID_HOME }}/ndk
-          key: android-ndk-r28c-${{ runner.os }}
 
       - name: Compilar APK release
         run: flutter build apk --release --dart-define=YOUTUBE_API_KEY=${{ secrets.YOUTUBE_API_KEY }}
