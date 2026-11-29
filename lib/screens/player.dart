@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide RepeatMode;
 import 'package:just_audio/just_audio.dart';
 import 'package:video_player/video_player.dart';
 
@@ -270,7 +270,7 @@ class _ToolCard extends StatelessWidget {
         padding: const EdgeInsets.symmetric(vertical: 18),
         decoration: AppTheme.glowBox(radius: AppTheme.radiusMedium).copyWith(
           border: Border.all(
-            color: AppTheme.cyan.withOpacity(active ? 0.8 : 0.25),
+            color: AppTheme.cyan.withValues(alpha: active ? 0.8 : 0.25),
           ),
         ),
         child: Column(
@@ -477,7 +477,7 @@ class _AudioVisualizerState extends State<_AudioVisualizer>
                   width: 6,
                   height: 6 + 58 * _level(i),
                   decoration: BoxDecoration(
-                    color: AppTheme.cyan.withOpacity(0.55 + 0.45 * _level(i)),
+                    color: AppTheme.cyan.withValues(alpha: 0.55 + 0.45 * _level(i)),
                     borderRadius: BorderRadius.circular(4),
                   ),
                 ),
@@ -557,7 +557,7 @@ class _EqualizerSheetState extends State<_EqualizerSheet> {
                     builder: (context, snapshot) {
                       return Switch(
                         value: snapshot.data ?? false,
-                        activeColor: AppTheme.cyan,
+                        activeThumbColor: AppTheme.cyan,
                         onChanged: _audio.setEqualizerEnabled,
                       );
                     },
