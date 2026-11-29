@@ -52,39 +52,12 @@ class YoutubeService {
     }
   }
 
-  static Future<StreamManifest> _getWorkingManifest(
-    YoutubeExplode yt,
-    String videoId,
-  ) async {
-    final clientsToTry = [
-      [YoutubeApiClient.androidVr],
-      [YoutubeApiClient.tv],
-      [YoutubeApiClient.safari],
-      [YoutubeApiClient.android],
-    ];
-
-    Object? lastError;
-    for (final clientList in clientsToTry) {
-      try {
-        return await yt.videos.streamsClient.getManifest(
-          videoId,
-          ytClients: clientList,
-        );
-      } catch (e) {
-        lastError = e;
-      }
-    }
-    throw YoutubeServiceException(
-      'Bloqueado pelo YouTube em todos os clientes: $lastError',
-    );
-  }
-
   static Future<({
     Uri streamUri,
     String title,
     String extension,
     int sizeBytes,
-    StreamInfo streamInfo,
+    String userAgent,
   })> getStreamInfo(String input, {bool isVideo = false}) async {
     final videoId = extractVideoId(input);
     if (videoId == null) {
@@ -94,7 +67,48 @@ class YoutubeService {
     final yt = YoutubeExplode();
     try {
       final video = await yt.videos.get(videoId);
-      final manifest = await _getWorkingManifest(yt, videoId);
+
+      final candidates = [
+        (
+          client: YoutubeApiClient.androidVr,
+          ua: 'com.google.android.apps.youtube.vr.oculus/1.56.21 (Linux; U; Android 12L; Quest 3 Build/SQ3A.220605.009.A1) gzip',
+        ),
+        (
+          client: YoutubeApiClient.tv,
+          ua: 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version',
+        ),
+        (
+          client: YoutubeApiClient.safari,
+          ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15',
+        ),
+        (
+          client: YoutubeApiClient.android,
+          ua: 'com.google.android.youtube/19.29.37 (Linux; U; Android 14; en_US) gzip',
+        ),
+      ];
+
+      StreamManifest? manifest;
+      String selectedUa = candidates.first.ua;
+      Object? lastError;
+
+      for (final item in candidates) {
+        try {
+          manifest = await yt.videos.streamsClient.getManifest(
+            videoId,
+            ytClients: [item.client],
+          );
+          selectedUa = item.ua;
+          break;
+        } catch (e) {
+          lastError = e;
+        }
+      }
+
+      if (manifest == null) {
+        throw YoutubeServiceException(
+          'Bloqueado pelo YouTube em todos os clientes: $lastError',
+        );
+      }
 
       if (isVideo) {
         final muxedStreams = manifest.muxed.toList();
@@ -109,7 +123,7 @@ class YoutubeService {
           title: video.title,
           extension: 'mp4',
           sizeBytes: bestVideo.size.totalBytes,
-          streamInfo: bestVideo as StreamInfo,
+          userAgent: selectedUa,
         );
       }
 
@@ -137,7 +151,7 @@ class YoutubeService {
         title: video.title,
         extension: ext,
         sizeBytes: bestAudio.size.totalBytes,
-        streamInfo: bestAudio as StreamInfo,
+        userAgent: selectedUa,
       );
     } catch (e) {
       if (e is YoutubeServiceException) rethrow;
@@ -180,4 +194,3 @@ class YoutubeService {
 
   static bool isYoutubeLink(String input) => extractVideoId(input) != null;
 }
-
