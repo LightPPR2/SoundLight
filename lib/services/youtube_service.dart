@@ -1,4 +1,4 @@
-import 'package:dio/dio.dart';
+import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 /// Resultado de pesquisa do YouTube (apenas metadados).
 class YoutubeVideo {
@@ -25,77 +25,86 @@ class YoutubeServiceException implements Exception {
 }
 
 class YoutubeService {
-  YoutubeService({Dio? dio}) : _dio = dio ?? Dio();
+  YoutubeService();
 
-  final Dio _dio;
+  /// Mantido como true para compatibilidade caso a UI verifique antes de buscar.
+  bool get hasApiKey => true;
 
-  /// Chave da YouTube Data API v3, informada na compilação:
-  /// flutter build apk --dart-define=YOUTUBE_API_KEY=sua_chave
-  static const String _apiKey = String.fromEnvironment('YOUTUBE_API_KEY');
-
-  static const String _searchUrl =
-      'https://www.googleapis.com/youtube/v3/search';
-
-  bool get hasApiKey => _apiKey.isNotEmpty;
-
-  /// Pesquisa vídeos pela API oficial do YouTube.
+  /// Pesquisa vídeos diretamente via youtube_explode_dart (sem precisar de API Key).
   Future<List<YoutubeVideo>> search(String query, {int maxResults = 15}) async {
     final text = query.trim();
     if (text.isEmpty) return [];
 
-    if (!hasApiKey) {
-      throw const YoutubeServiceException(
-        'Chave da API do YouTube não configurada. '
-        'Compile com --dart-define=YOUTUBE_API_KEY=sua_chave.',
-      );
-    }
-
+    final yt = YoutubeExplode();
     try {
-      final response = await _dio.get<Map<String, dynamic>>(
-        _searchUrl,
-        queryParameters: {
-          'part': 'snippet',
-          'type': 'video',
-          'maxResults': maxResults,
-          'q': text,
-          'key': _apiKey,
-        },
-      );
-
-      final items = (response.data?['items'] as List<dynamic>?) ?? [];
-      final videos = <YoutubeVideo>[];
-
-      for (final item in items) {
-        final map = item as Map<String, dynamic>;
-        final id = (map['id'] as Map<String, dynamic>?)?['videoId'] as String?;
-        final snippet = map['snippet'] as Map<String, dynamic>?;
-        if (id == null || snippet == null) continue;
-
-        final thumbs = snippet['thumbnails'] as Map<String, dynamic>?;
-        final thumb = (thumbs?['medium'] ?? thumbs?['default'])
-            as Map<String, dynamic>?;
-
-        videos.add(
-          YoutubeVideo(
-            id: id,
-            title: (snippet['title'] as String?) ?? 'Sem título',
-            channel: (snippet['channelTitle'] as String?) ?? '',
-            thumbnailUrl: (thumb?['url'] as String?) ?? '',
-          ),
+      final results = await yt.search.search(text);
+      return results.take(maxResults).map((v) {
+        return YoutubeVideo(
+          id: v.id.value,
+          title: v.title,
+          channel: v.author,
+          thumbnailUrl: v.thumbnails.mediumResUrl,
         );
-      }
-
-      return videos;
-    } on DioException catch (e) {
-      final status = e.response?.statusCode;
-      if (status == 403) {
-        throw const YoutubeServiceException(
-          'Acesso negado pela API do YouTube (chave inválida ou cota excedida).',
-        );
-      }
+      }).toList();
+    } catch (e) {
       throw const YoutubeServiceException(
         'Não foi possível pesquisar no YouTube. Verifique sua conexão.',
       );
+    } finally {
+      yt.close();
+    }
+  }
+
+  /// Extrai a URL direta de áudio e metadados de um vídeo do YouTube localmente.
+  static Future<({
+    Uri streamUri,
+    String title,
+    String extension,
+    int sizeBytes,
+  })> getAudioStreamInfo(String input) async {
+    final videoId = extractVideoId(input);
+    if (videoId == null) {
+      throw const YoutubeServiceException('Link do YouTube inválido.');
+    }
+
+    final yt = YoutubeExplode();
+    try {
+      final video = await yt.videos.get(videoId);
+      final manifest = await yt.videos.streamsClient.getManifest(
+        videoId,
+        ytClients: [YoutubeApiClient.androidVr, YoutubeApiClient.ios],
+      );
+
+      final audioStreams = manifest.audioOnly.toList();
+      if (audioStreams.isEmpty) {
+        throw const YoutubeServiceException(
+          'Nenhum fluxo de áudio encontrado para este vídeo.',
+        );
+      }
+
+      final m4aStreams = audioStreams
+          .where((s) => s.container.name.toLowerCase() == 'mp4')
+          .toList();
+
+      final bestStream = m4aStreams.isNotEmpty
+          ? m4aStreams.withHighestBitrate()
+          : audioStreams.withHighestBitrate();
+
+      final ext = bestStream.container.name.toLowerCase() == 'mp4'
+          ? 'm4a'
+          : bestStream.container.name.toLowerCase();
+
+      return (
+        streamUri: bestStream.url,
+        title: video.title,
+        extension: ext,
+        sizeBytes: bestStream.size.totalBytes,
+      );
+    } catch (e) {
+      if (e is YoutubeServiceException) rethrow;
+      throw YoutubeServiceException('Falha ao extrair áudio do YouTube: $e');
+    } finally {
+      yt.close();
     }
   }
 
@@ -103,7 +112,6 @@ class YoutubeService {
   static String? extractVideoId(String input) {
     final text = input.trim();
 
-    // Já é um ID de 11 caracteres.
     if (RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(text)) return text;
 
     final uri = Uri.tryParse(text);
@@ -122,7 +130,6 @@ class YoutubeService {
     final v = uri.queryParameters['v'];
     if (v != null && RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(v)) return v;
 
-    // Formatos /embed/ID, /shorts/ID e /live/ID.
     final segments = uri.pathSegments;
     if (segments.length >= 2 &&
         const ['embed', 'shorts', 'live'].contains(segments.first)) {
@@ -136,3 +143,4 @@ class YoutubeService {
   /// Indica se o texto é um link (ou ID) válido do YouTube.
   static bool isYoutubeLink(String input) => extractVideoId(input) != null;
 }
+
