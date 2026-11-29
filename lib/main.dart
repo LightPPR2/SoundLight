@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import 'screens/downloads.dart';
 import 'screens/home.dart';
@@ -12,6 +15,15 @@ import 'widgets/mini_player.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Android 13+ exige permissão para mostrar a notificação do player.
+  if (Platform.isAndroid) {
+    try {
+      await Permission.notification.request();
+    } catch (_) {
+      // Se falhar, o app abre mesmo assim.
+    }
+  }
 
   try {
     await AudioPlayerService.instance.init();

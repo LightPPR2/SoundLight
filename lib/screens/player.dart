@@ -351,11 +351,6 @@ class _VideoSurfaceState extends State<_VideoSurface> {
         }
       });
 
-      _positionSub = _audio.positionStream.listen((position) {
-        final drift =
-            (controller.value.position - position).inMilliseconds.abs();
-        if (drift > 700) controller.seekTo(position);
-      });
 
       if (mounted) setState(() => _failed = false);
     } catch (_) {
