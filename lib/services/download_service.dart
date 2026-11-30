@@ -249,84 +249,108 @@ class DownloadService {
     );
   }
 
-  /// Baixa streams do YouTube com watchdog de inatividade para nunca travar.
+  /// Baixa streams do YouTube em blocos (Range) com retry automático por bloco.
   Future<void> _downloadYoutubeStream({
     required StreamInfo streamInfo,
     required String destPath,
     required String id,
     required void Function(double progress) onProgress,
   }) async {
-    final yt = YoutubeExplode();
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 15)
+      ..idleTimeout = const Duration(seconds: 15);
+
     final file = File(destPath);
     final sink = file.openWrite();
-    final completer = Completer<void>();
-    Timer? watchdog;
-
-    void resetWatchdog() {
-      watchdog?.cancel();
-      watchdog = Timer(const Duration(seconds: 12), () {
-        if (!completer.isCompleted) {
-          completer.completeError(
-            const DownloadException(
-              'Conexão travou (sem dados por 12s). Tente novamente.',
-            ),
-          );
-        }
-      });
-    }
-
-    StreamSubscription<List<int>>? sub;
+    final total = streamInfo.size.totalBytes;
+    const chunkSize = 512 * 1024; // 512 KB por bloco
 
     try {
-      final total = streamInfo.size.totalBytes;
-      var received = 0;
+      var start = 0;
+      while (total == 0 || start < total) {
+        if (_canceledIds.contains(id)) {
+          throw const DownloadException('Download cancelado.');
+        }
 
-      resetWatchdog();
-      final stream = yt.videos.streamsClient.get(streamInfo);
+        final end = total > 0
+            ? ((start + chunkSize - 1) >= total ? total - 1 : start + chunkSize - 1)
+            : start + chunkSize - 1;
 
-      sub = stream.listen(
-        (data) {
-          if (_canceledIds.contains(id)) {
-            if (!completer.isCompleted) {
-              completer.completeError(
-                const DownloadException('Download cancelado.'),
+        var attempts = 0;
+        var chunkBytes = 0;
+
+        while (true) {
+          try {
+            final request = await client
+                .getUrl(streamInfo.url)
+                .timeout(const Duration(seconds: 15));
+
+            request.headers.set('Range', 'bytes=$start-$end');
+            request.headers.set('Accept', '*/*');
+            request.headers.set('Accept-Encoding', 'identity');
+            request.headers.set(
+              'User-Agent',
+              'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+            );
+
+            final response =
+                await request.close().timeout(const Duration(seconds: 15));
+
+            if (response.statusCode >= 400) {
+              throw DownloadException(
+                'YouTube recusou o bloco (HTTP ${response.statusCode}).',
               );
             }
-            return;
-          }
-          resetWatchdog();
-          sink.add(data);
-          received += data.length;
-          if (total > 0) {
-            onProgress((received / total).clamp(0.0, 1.0));
-          }
-        },
-        onError: (Object error) {
-          if (!completer.isCompleted) {
-            completer.completeError(
-              DownloadException('Erro no fluxo do YouTube: $error'),
-            );
-          }
-        },
-        onDone: () {
-          if (!completer.isCompleted) {
-            completer.complete();
-          }
-        },
-        cancelOnError: true,
-      );
 
-      await completer.future;
+            final buffer = <int>[];
+            await for (final data
+                in response.timeout(const Duration(seconds: 15))) {
+              if (_canceledIds.contains(id)) {
+                throw const DownloadException('Download cancelado.');
+              }
+              buffer.addAll(data);
+            }
+
+            sink.add(buffer);
+            chunkBytes = buffer.length;
+            start += chunkBytes;
+            break; // Bloco baixado com sucesso
+          } catch (e) {
+            if (e is DownloadException) rethrow;
+            attempts++;
+            if (attempts >= 3) {
+              throw const DownloadException(
+                'Conexão instável com o YouTube após 3 tentativas.',
+              );
+            }
+            await Future<void>.delayed(const Duration(seconds: 1));
+          }
+        }
+
+        if (total > 0) {
+          onProgress((start / total).clamp(0.0, 1.0));
+        }
+
+        if (chunkBytes == 0) break;
+        if (total == 0 && chunkBytes < chunkSize) break;
+      }
+
       await sink.flush();
 
       if (!await file.exists() || await file.length() == 0) {
         throw const DownloadException('Arquivo baixado está vazio.');
       }
-    } finally {
-      watchdog?.cancel();
-      await sub?.cancel();
+    } catch (e) {
       await sink.close();
-      yt.close();
+      if (await file.exists()) {
+        await file.delete();
+      }
+      rethrow;
+    } finally {
+      try {
+        await sink.close();
+      } catch (_) {}
+      client.close(force: true);
     }
   }
 
@@ -368,6 +392,15 @@ class DownloadService {
           check.uri.toString(),
           destPath,
           cancelToken: token,
+          deleteOnError: true,
+          options: Options(
+            receiveTimeout: const Duration(seconds: 45),
+            sendTimeout: const Duration(seconds: 20),
+            headers: {
+              'User-Agent':
+                  'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+            },
+          ),
           onReceiveProgress: (received, total) {
             if (total <= 0) return;
             item = item.copyWith(progress: received / total);
