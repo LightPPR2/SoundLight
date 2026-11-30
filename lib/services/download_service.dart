@@ -257,8 +257,8 @@ class DownloadService {
     required void Function(double progress) onProgress,
   }) async {
     final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 15)
-      ..idleTimeout = const Duration(seconds: 15);
+      ..connectionTimeout = const Duration(seconds: 25)
+      ..idleTimeout = const Duration(seconds: 25);
 
     final file = File(destPath);
     final sink = file.openWrite();
@@ -283,18 +283,18 @@ class DownloadService {
           try {
             final request = await client
                 .getUrl(streamInfo.url)
-                .timeout(const Duration(seconds: 15));
+                .timeout(const Duration(seconds: 25));
 
             request.headers.set('Range', 'bytes=$start-$end');
             request.headers.set('Accept', '*/*');
             request.headers.set('Accept-Encoding', 'identity');
             request.headers.set(
               'User-Agent',
-              'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+              'com.google.android.apps.youtube.vr.oculus/1.56.21 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
             );
 
             final response =
-                await request.close().timeout(const Duration(seconds: 15));
+                await request.close().timeout(const Duration(seconds: 25));
 
             if (response.statusCode >= 400) {
               throw DownloadException(
@@ -304,7 +304,7 @@ class DownloadService {
 
             final buffer = <int>[];
             await for (final data
-                in response.timeout(const Duration(seconds: 15))) {
+                in response.timeout(const Duration(seconds: 25))) {
               if (_canceledIds.contains(id)) {
                 throw const DownloadException('Download cancelado.');
               }

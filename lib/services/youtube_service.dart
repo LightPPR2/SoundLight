@@ -189,11 +189,9 @@ class YoutubeService {
 
     try {
       final clients = [
-        YoutubeApiClient.safari,
-        YoutubeApiClient.mweb,
         YoutubeApiClient.androidVr,
         YoutubeApiClient.tv,
-        YoutubeApiClient.ios,
+        YoutubeApiClient.android,
       ];
 
       StreamManifest? manifest;
