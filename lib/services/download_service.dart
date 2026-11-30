@@ -249,53 +249,33 @@ class DownloadService {
     );
   }
 
-  /// Baixa streams do YouTube em blocos com Range header para evitar bloqueio e throttling.
+  /// Baixa streams do YouTube usando o streamsClient nativo da própria biblioteca.
   Future<void> _downloadYoutubeStream({
     required StreamInfo streamInfo,
     required String destPath,
     required String id,
     required void Function(double progress) onProgress,
   }) async {
+    final yt = YoutubeExplode();
     final file = File(destPath);
     final sink = file.openWrite();
-    final total = streamInfo.size.totalBytes;
-    const chunkSize = 512 * 1024; // 512 KB por requisição
 
     try {
-      var start = 0;
-      while (total == 0 || start < total) {
+      final total = streamInfo.size.totalBytes;
+      var received = 0;
+
+      final stream = yt.videos.streamsClient
+          .get(streamInfo)
+          .timeout(const Duration(seconds: 45));
+
+      await for (final data in stream) {
         if (_canceledIds.contains(id)) {
           throw const DownloadException('Download cancelado.');
         }
-
-        final end = total > 0
-            ? ((start + chunkSize - 1) >= total ? total - 1 : start + chunkSize - 1)
-            : start + chunkSize - 1;
-
-        final response = await _dio.get<List<int>>(
-          streamInfo.url.toString(),
-          cancelToken: _tokens[id],
-          options: Options(
-            responseType: ResponseType.bytes,
-            receiveTimeout: const Duration(seconds: 30),
-            headers: {
-              'Range': 'bytes=$start-$end',
-              'User-Agent':
-                  'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)',
-            },
-          ),
-        );
-
-        final bytes = response.data;
-        if (bytes == null || bytes.isEmpty) break;
-
-        sink.add(bytes);
-        start += bytes.length;
-
+        sink.add(data);
+        received += data.length;
         if (total > 0) {
-          onProgress((start / total).clamp(0.0, 1.0));
-        } else if (bytes.length < chunkSize) {
-          break;
+          onProgress((received / total).clamp(0.0, 1.0));
         }
       }
       await sink.flush();
@@ -303,15 +283,16 @@ class DownloadService {
       if (!await file.exists() || await file.length() == 0) {
         throw const DownloadException('Arquivo baixado está vazio.');
       }
-    } on DioException catch (e) {
-      if (CancelToken.isCancel(e)) {
-        throw const DownloadException('Download cancelado.');
-      }
-      throw DownloadException(
-        'Erro ao baixar do YouTube (${e.response?.statusCode ?? "rede"}).',
+    } on TimeoutException {
+      throw const DownloadException(
+        'Tempo esgotado na conexão com o YouTube. Tente novamente.',
       );
+    } catch (e) {
+      if (e is DownloadException) rethrow;
+      throw DownloadException('Erro no stream do YouTube: $e');
     } finally {
       await sink.close();
+      yt.close();
     }
   }
 
