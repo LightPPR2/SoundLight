@@ -29,6 +29,13 @@ class YoutubeService {
 
   bool get hasApiKey => true;
 
+  // Instâncias públicas da API Cobalt v10+
+  static const List<String> _cobaltInstances = [
+    'https://cobalt.tools',
+    'https://kwiatekmiki.com',
+    'https://timelessnesses.me',
+  ];
+
   Future<List<YoutubeVideo>> search(String query, {int maxResults = 15}) async {
     final text = query.trim();
     if (text.isEmpty) return [];
@@ -70,50 +77,101 @@ class YoutubeService {
     return 'youtube_$videoId';
   }
 
+  /// Tenta obter o link direto de download via API do Cobalt.
+  static Future<({Uri url, String extension})?> _tryCobalt(
+    String videoId, {
+    required bool isVideo,
+  }) async {
+    final dio = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 8),
+        receiveTimeout: const Duration(seconds: 12),
+        headers: {
+          'Accept': 'application/json',
+          'Content-Type': 'application/json',
+          'User-Agent': 'SoundLight/1.0',
+        },
+      ),
+    );
+
+    final youtubeUrl = 'https://youtube.com';
+
+    for (final endpoint in _cobaltInstances) {
+      try {
+        final response = await dio.post<Map<String, dynamic>>(
+          endpoint,
+          data: {
+            'url': youtubeUrl,
+            'downloadMode': isVideo ? 'auto' : 'audio',
+            'audioFormat': 'mp3',
+            'videoQuality': '720',
+          },
+        );
+
+        final data = response.data;
+        if (data == null) continue;
+
+        final status = data['status'] as String?;
+        final rawUrl = data['url'] as String?;
+
+        if ((status == 'tunnel' || status == 'redirect') &&
+            rawUrl != null &&
+            rawUrl.isNotEmpty) {
+          final parsed = Uri.tryParse(rawUrl);
+          if (parsed != null) {
+            return (
+              url: parsed,
+              extension: isVideo ? 'mp4' : 'mp3',
+            );
+          }
+        }
+      } catch (_) {
+        // Tenta a próxima instância
+      }
+    }
+
+    return null;
+  }
+
   static Future<({
     Uri streamUri,
     String title,
     String extension,
     int sizeBytes,
-    StreamInfo streamInfo,
+    StreamInfo? streamInfo,
   })> getStreamInfo(String input, {bool isVideo = false}) async {
     final videoId = extractVideoId(input);
     if (videoId == null) {
       throw const YoutubeServiceException('Link do YouTube inválido.');
     }
 
+    final title = await _fetchTitleSafe(videoId);
+
+    // 1. Tenta primeiro via Cobalt (retorna URL direta para Dio, sem streamInfo)
+    final cobaltResult = await _tryCobalt(videoId, isVideo: isVideo);
+    if (cobaltResult != null) {
+      return (
+        streamUri: cobaltResult.url,
+        title: title,
+        extension: cobaltResult.extension,
+        sizeBytes: 0,
+        streamInfo: null,
+      );
+    }
+
+    // 2. Plano B: youtube_explode_dart caso as instâncias do Cobalt estejam indisponíveis
     final yt = YoutubeExplode();
     try {
-      final title = await _fetchTitleSafe(videoId);
-
-      // androidVr e tv evitam throttling de velocidade do YouTube
-      final clients = [
-        YoutubeApiClient.androidVr,
-        YoutubeApiClient.tv,
-        YoutubeApiClient.android,
-        YoutubeApiClient.ios,
-      ];
-
-      StreamManifest? manifest;
-      Object? lastError;
-
-      for (final client in clients) {
-        try {
-          manifest = await yt.videos.streamsClient.getManifest(
-            videoId,
-            ytClients: [client],
-          );
-          if (manifest.audioOnly.isNotEmpty || manifest.muxed.isNotEmpty) {
-            break;
-          }
-        } catch (e) {
-          lastError = e;
-        }
-      }
-
-      if (manifest == null) {
-        throw YoutubeServiceException(
-          'Não foi possível obter os fluxos do YouTube: $lastError',
+      StreamManifest manifest;
+      try {
+        manifest = await yt.videos.streamsClient.getManifest(
+          videoId,
+          ytClients: [YoutubeApiClient.androidVr],
+        );
+      } catch (_) {
+        manifest = await yt.videos.streamsClient.getManifest(
+          videoId,
+          ytClients: [YoutubeApiClient.tv],
         );
       }
 
@@ -136,7 +194,6 @@ class YoutubeService {
 
       final audioStreams = manifest.audioOnly.toList();
       if (audioStreams.isEmpty) {
-        // Fallback para muxed se não houver audioOnly
         final muxed = manifest.muxed.toList();
         if (muxed.isEmpty) {
           throw const YoutubeServiceException('Nenhum fluxo de áudio encontrado.');
