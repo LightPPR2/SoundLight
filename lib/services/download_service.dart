@@ -249,7 +249,7 @@ class DownloadService {
     );
   }
 
-  /// Baixa streams do YouTube usando o streamsClient nativo da própria biblioteca.
+  /// Baixa streams do YouTube com watchdog de inatividade para nunca travar.
   Future<void> _downloadYoutubeStream({
     required StreamInfo streamInfo,
     required String destPath,
@@ -259,38 +259,72 @@ class DownloadService {
     final yt = YoutubeExplode();
     final file = File(destPath);
     final sink = file.openWrite();
+    final completer = Completer<void>();
+    Timer? watchdog;
+
+    void resetWatchdog() {
+      watchdog?.cancel();
+      watchdog = Timer(const Duration(seconds: 12), () {
+        if (!completer.isCompleted) {
+          completer.completeError(
+            const DownloadException(
+              'Conexão travou (sem dados por 12s). Tente novamente.',
+            ),
+          );
+        }
+      });
+    }
+
+    StreamSubscription<List<int>>? sub;
 
     try {
       final total = streamInfo.size.totalBytes;
       var received = 0;
 
-      final stream = yt.videos.streamsClient
-          .get(streamInfo)
-          .timeout(const Duration(seconds: 45));
+      resetWatchdog();
+      final stream = yt.videos.streamsClient.get(streamInfo);
 
-      await for (final data in stream) {
-        if (_canceledIds.contains(id)) {
-          throw const DownloadException('Download cancelado.');
-        }
-        sink.add(data);
-        received += data.length;
-        if (total > 0) {
-          onProgress((received / total).clamp(0.0, 1.0));
-        }
-      }
+      sub = stream.listen(
+        (data) {
+          if (_canceledIds.contains(id)) {
+            if (!completer.isCompleted) {
+              completer.completeError(
+                const DownloadException('Download cancelado.'),
+              );
+            }
+            return;
+          }
+          resetWatchdog();
+          sink.add(data);
+          received += data.length;
+          if (total > 0) {
+            onProgress((received / total).clamp(0.0, 1.0));
+          }
+        },
+        onError: (Object error) {
+          if (!completer.isCompleted) {
+            completer.completeError(
+              DownloadException('Erro no fluxo do YouTube: $error'),
+            );
+          }
+        },
+        onDone: () {
+          if (!completer.isCompleted) {
+            completer.complete();
+          }
+        },
+        cancelOnError: true,
+      );
+
+      await completer.future;
       await sink.flush();
 
       if (!await file.exists() || await file.length() == 0) {
         throw const DownloadException('Arquivo baixado está vazio.');
       }
-    } on TimeoutException {
-      throw const DownloadException(
-        'Tempo esgotado na conexão com o YouTube. Tente novamente.',
-      );
-    } catch (e) {
-      if (e is DownloadException) rethrow;
-      throw DownloadException('Erro no stream do YouTube: $e');
     } finally {
+      watchdog?.cancel();
+      await sub?.cancel();
       await sink.close();
       yt.close();
     }

@@ -62,7 +62,7 @@ class YoutubeService {
           'url': 'https://youtube.com',
           'format': 'json',
         },
-        options: Options(receiveTimeout: const Duration(seconds: 8)),
+        options: Options(receiveTimeout: const Duration(seconds: 6)),
       );
       final title = res.data?['title'] as String?;
       if (title != null && title.trim().isNotEmpty) return title.trim();
@@ -86,11 +86,12 @@ class YoutubeService {
     try {
       final title = await _fetchTitleSafe(videoId);
 
+      // androidVr e tv evitam throttling de velocidade do YouTube
       final clients = [
-        YoutubeApiClient.ios,
-        YoutubeApiClient.android,
         YoutubeApiClient.androidVr,
         YoutubeApiClient.tv,
+        YoutubeApiClient.android,
+        YoutubeApiClient.ios,
       ];
 
       StreamManifest? manifest;
@@ -102,7 +103,9 @@ class YoutubeService {
             videoId,
             ytClients: [client],
           );
-          break;
+          if (manifest.audioOnly.isNotEmpty || manifest.muxed.isNotEmpty) {
+            break;
+          }
         } catch (e) {
           lastError = e;
         }
@@ -133,8 +136,18 @@ class YoutubeService {
 
       final audioStreams = manifest.audioOnly.toList();
       if (audioStreams.isEmpty) {
-        throw const YoutubeServiceException(
-          'Nenhum fluxo de áudio encontrado.',
+        // Fallback para muxed se não houver audioOnly
+        final muxed = manifest.muxed.toList();
+        if (muxed.isEmpty) {
+          throw const YoutubeServiceException('Nenhum fluxo de áudio encontrado.');
+        }
+        final fallback = muxed.first;
+        return (
+          streamUri: fallback.url,
+          title: title,
+          extension: 'mp4',
+          sizeBytes: fallback.size.totalBytes,
+          streamInfo: fallback as StreamInfo,
         );
       }
 
