@@ -29,11 +29,12 @@ class YoutubeService {
 
   bool get hasApiKey => true;
 
-  // Instâncias públicas da API Cobalt v10+
-  static const List<String> _cobaltInstances = [
-    'https://cobalt.tools',
-    'https://kwiatekmiki.com',
-    'https://timelessnesses.me',
+  // Instâncias públicas da Piped API (usadas por apps como LibreTube/NewPipe)
+  static const List<String> _pipedInstances = [
+    'https://kavin.rocks',
+    'https://adminforge.de',
+    'https://private.coffee',
+    'https://projectsegfau.lt',
   ];
 
   Future<List<YoutubeVideo>> search(String query, {int maxResults = 15}) async {
@@ -77,59 +78,84 @@ class YoutubeService {
     return 'youtube_$videoId';
   }
 
-  /// Tenta obter o link direto de download via API do Cobalt.
-  static Future<({Uri url, String extension})?> _tryCobalt(
-    String videoId, {
-    required bool isVideo,
-  }) async {
+  /// Tenta extrair URL direta via Piped API (evita bloqueios de cliente e rate limit).
+  static Future<({Uri url, String title, String extension, int sizeBytes})?>
+      _tryPiped(String videoId, {required bool isVideo}) async {
     final dio = Dio(
       BaseOptions(
-        connectTimeout: const Duration(seconds: 8),
-        receiveTimeout: const Duration(seconds: 12),
-        headers: {
-          'Accept': 'application/json',
-          'Content-Type': 'application/json',
-          'User-Agent': 'SoundLight/1.0',
-        },
+        connectTimeout: const Duration(seconds: 7),
+        receiveTimeout: const Duration(seconds: 10),
+        headers: {'User-Agent': 'SoundLight/1.0'},
       ),
     );
 
-    final youtubeUrl = 'https://youtube.com';
-
-    for (final endpoint in _cobaltInstances) {
+    for (final baseUrl in _pipedInstances) {
       try {
-        final response = await dio.post<Map<String, dynamic>>(
-          endpoint,
-          data: {
-            'url': youtubeUrl,
-            'downloadMode': isVideo ? 'auto' : 'audio',
-            'audioFormat': 'mp3',
-            'videoQuality': '720',
-          },
+        final response = await dio.get<Map<String, dynamic>>(
+          '$baseUrl/streams/$videoId',
         );
-
         final data = response.data;
         if (data == null) continue;
 
-        final status = data['status'] as String?;
-        final rawUrl = data['url'] as String?;
+        final rawTitle = (data['title'] as String?)?.trim();
+        final title = (rawTitle != null && rawTitle.isNotEmpty)
+            ? rawTitle
+            : 'youtube_$videoId';
 
-        if ((status == 'tunnel' || status == 'redirect') &&
-            rawUrl != null &&
-            rawUrl.isNotEmpty) {
-          final parsed = Uri.tryParse(rawUrl);
-          if (parsed != null) {
-            return (
-              url: parsed,
-              extension: isVideo ? 'mp4' : 'mp3',
+        if (isVideo) {
+          final videoStreams = (data['videoStreams'] as List<dynamic>?) ?? [];
+          // Filtra apenas streams MP4 com áudio embutido (videoOnly == false)
+          final muxed = videoStreams
+              .whereType<Map<String, dynamic>>()
+              .where((s) =>
+                  s['videoOnly'] == false &&
+                  (s['mimeType'] as String? ?? '').contains('mp4') &&
+                  (s['url'] as String? ?? '').isNotEmpty)
+              .toList();
+
+          if (muxed.isNotEmpty) {
+            final best = muxed.first;
+            final uri = Uri.tryParse(best['url'] as String);
+            if (uri != null) {
+              return (
+                url: uri,
+                title: title,
+                extension: 'mp4',
+                sizeBytes: (best['contentLength'] as int?) ?? 0,
+              );
+            }
+          }
+        } else {
+          final audioStreams = (data['audioStreams'] as List<dynamic>?) ?? [];
+          final validAudios = audioStreams
+              .whereType<Map<String, dynamic>>()
+              .where((s) => (s['url'] as String? ?? '').isNotEmpty)
+              .toList();
+
+          if (validAudios.isNotEmpty) {
+            // Prefere M4A (audio/mp4) por compatibilidade universal no Android
+            final m4a = validAudios.where(
+              (s) => (s['mimeType'] as String? ?? '').contains('mp4'),
             );
+            final chosen = m4a.isNotEmpty ? m4a.first : validAudios.first;
+            final mime = (chosen['mimeType'] as String? ?? '').toLowerCase();
+            final ext = mime.contains('mp4') ? 'm4a' : 'webm';
+            final uri = Uri.tryParse(chosen['url'] as String);
+
+            if (uri != null) {
+              return (
+                url: uri,
+                title: title,
+                extension: ext,
+                sizeBytes: (chosen['contentLength'] as int?) ?? 0,
+              );
+            }
           }
         }
       } catch (_) {
-        // Tenta a próxima instância
+        // Tenta próxima instância Piped
       }
     }
-
     return null;
   }
 
@@ -145,33 +171,52 @@ class YoutubeService {
       throw const YoutubeServiceException('Link do YouTube inválido.');
     }
 
-    final title = await _fetchTitleSafe(videoId);
-
-    // 1. Tenta primeiro via Cobalt (retorna URL direta para Dio, sem streamInfo)
-    final cobaltResult = await _tryCobalt(videoId, isVideo: isVideo);
-    if (cobaltResult != null) {
+    // 1. Tenta primeiro pela Piped API (retorna stream direto sem streamInfo)
+    final pipedResult = await _tryPiped(videoId, isVideo: isVideo);
+    if (pipedResult != null) {
       return (
-        streamUri: cobaltResult.url,
-        title: title,
-        extension: cobaltResult.extension,
-        sizeBytes: 0,
+        streamUri: pipedResult.url,
+        title: pipedResult.title,
+        extension: pipedResult.extension,
+        sizeBytes: pipedResult.sizeBytes,
         streamInfo: null,
       );
     }
 
-    // 2. Plano B: youtube_explode_dart caso as instâncias do Cobalt estejam indisponíveis
+    // 2. Plano B: youtube_explode_dart testando todos os clientes sem travar no primeiro erro
+    final title = await _fetchTitleSafe(videoId);
     final yt = YoutubeExplode();
+
     try {
-      StreamManifest manifest;
-      try {
-        manifest = await yt.videos.streamsClient.getManifest(
-          videoId,
-          ytClients: [YoutubeApiClient.androidVr],
-        );
-      } catch (_) {
-        manifest = await yt.videos.streamsClient.getManifest(
-          videoId,
-          ytClients: [YoutubeApiClient.tv],
+      final clients = [
+        YoutubeApiClient.ios,
+        YoutubeApiClient.safari,
+        YoutubeApiClient.android,
+        YoutubeApiClient.androidVr,
+        YoutubeApiClient.tv,
+      ];
+
+      StreamManifest? manifest;
+      Object? lastError;
+
+      for (final client in clients) {
+        try {
+          manifest = await yt.videos.streamsClient.getManifest(
+            videoId,
+            ytClients: [client],
+          );
+          if (manifest.audioOnly.isNotEmpty || manifest.muxed.isNotEmpty) {
+            break;
+          }
+        } catch (e) {
+          lastError = e;
+          manifest = null;
+        }
+      }
+
+      if (manifest == null) {
+        throw YoutubeServiceException(
+          'Não foi possível extrair esse vídeo do YouTube ($lastError).',
         );
       }
 
