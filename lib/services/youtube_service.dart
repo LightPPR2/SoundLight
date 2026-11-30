@@ -53,7 +53,6 @@ class YoutubeService {
     }
   }
 
-  /// Busca o título via oEmbed oficial sem abrir a página /watch (evita rate limit).
   static Future<String> _fetchTitleSafe(String videoId) async {
     try {
       final dio = Dio();
@@ -88,10 +87,10 @@ class YoutubeService {
       final title = await _fetchTitleSafe(videoId);
 
       final clients = [
+        YoutubeApiClient.ios,
+        YoutubeApiClient.android,
         YoutubeApiClient.androidVr,
         YoutubeApiClient.tv,
-        YoutubeApiClient.safari,
-        YoutubeApiClient.android,
       ];
 
       StreamManifest? manifest;
@@ -167,35 +166,14 @@ class YoutubeService {
   }
 
   static String? extractVideoId(String input) {
-    final text = input.trim();
-
-    if (RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(text)) return text;
-
-    final uri = Uri.tryParse(text);
-    if (uri == null || uri.host.isEmpty) return null;
-
-    final host = uri.host.toLowerCase();
-
-    if (host == 'youtu.be' || host == 'www.youtu.be') {
-      final id = uri.pathSegments.isNotEmpty ? uri.pathSegments.first : '';
-      return RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(id) ? id : null;
+    final trimmed = input.trim();
+    if (RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(trimmed)) {
+      return trimmed;
     }
-
-    final isYoutube = host == 'youtube.com' || host.endsWith('.youtube.com');
-    if (!isYoutube) return null;
-
-    final v = uri.queryParameters['v'];
-    if (v != null && RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(v)) return v;
-
-    final segments = uri.pathSegments;
-    if (segments.length >= 2 &&
-        const ['embed', 'shorts', 'live'].contains(segments.first)) {
-      final id = segments.elementAt(1);
-      if (RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(id)) return id;
-    }
-
-    return null;
+    return VideoId.parseVideoId(trimmed);
   }
 
-  static bool isYoutubeLink(String input) => extractVideoId(input) != null;
+  static bool isYoutubeLink(String input) {
+    return extractVideoId(input) != null;
+  }
 }
