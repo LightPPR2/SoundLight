@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
@@ -175,14 +176,8 @@ class DownloadService {
 
   Future<UrlCheck> checkUrl(String input, {bool isVideo = false}) async {
     final text = input.trim();
-    final uri = Uri.tryParse(text);
 
-    if (uri == null ||
-        !(uri.scheme == 'http' || uri.scheme == 'https') ||
-        uri.host.isEmpty) {
-      throw const DownloadException('Informe uma URL válida (http ou https).');
-    }
-
+    // YouTube primeiro (aceita link ou ID solto)
     if (YoutubeService.isYoutubeLink(text)) {
       try {
         final info = await YoutubeService.getStreamInfo(text, isVideo: isVideo);
@@ -200,6 +195,13 @@ class DownloadService {
       }
     }
 
+    final uri = Uri.tryParse(text);
+    if (uri == null ||
+        !(uri.scheme == 'http' || uri.scheme == 'https') ||
+        uri.host.isEmpty) {
+      throw const DownloadException('Informe uma URL válida (http ou https).');
+    }
+
     String? contentType;
     int? size;
 
@@ -214,7 +216,8 @@ class DownloadService {
       contentType = response.headers.value('content-type')?.toLowerCase();
       final length = response.headers.value('content-length');
       size = length == null ? null : int.tryParse(length);
-    } on DioException {
+    } on DioException catch (e) {
+      debugPrint('[Download] HEAD falhou: $e');
       throw const DownloadException(
         'Não foi possível acessar essa URL. Verifique o link e a conexão.',
       );
@@ -249,108 +252,62 @@ class DownloadService {
     );
   }
 
-  /// Baixa streams do YouTube em blocos (Range) com retry automático por bloco.
+  /// Baixa o stream usando o próprio cliente do youtube_explode_dart,
+  /// que cuida de chunks e headers corretos.
   Future<void> _downloadYoutubeStream({
     required StreamInfo streamInfo,
     required String destPath,
     required String id,
     required void Function(double progress) onProgress,
   }) async {
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 25)
-      ..idleTimeout = const Duration(seconds: 25);
-
+    final yt = YoutubeExplode();
     final file = File(destPath);
-    final sink = file.openWrite();
-    final total = streamInfo.size.totalBytes;
-    const chunkSize = 512 * 1024; // 512 KB por bloco
+    IOSink? sink;
 
     try {
-      var start = 0;
-      while (total == 0 || start < total) {
+      sink = file.openWrite();
+      final total = streamInfo.size.totalBytes;
+      var received = 0;
+      var lastPercent = -1;
+
+      debugPrint('[Download] iniciando stream YT ($total bytes) -> $destPath');
+
+      await for (final chunk in yt.videos.streamsClient.get(streamInfo)) {
         if (_canceledIds.contains(id)) {
           throw const DownloadException('Download cancelado.');
         }
-
-        final end = total > 0
-            ? ((start + chunkSize - 1) >= total ? total - 1 : start + chunkSize - 1)
-            : start + chunkSize - 1;
-
-        var attempts = 0;
-        var chunkBytes = 0;
-
-        while (true) {
-          try {
-            final request = await client
-                .getUrl(streamInfo.url)
-                .timeout(const Duration(seconds: 25));
-
-            request.headers.set('Range', 'bytes=$start-$end');
-            request.headers.set('Accept', '*/*');
-            request.headers.set('Accept-Encoding', 'identity');
-            request.headers.set(
-              'User-Agent',
-              'com.google.android.apps.youtube.vr.oculus/1.56.21 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
-            );
-
-            final response =
-                await request.close().timeout(const Duration(seconds: 25));
-
-            if (response.statusCode >= 400) {
-              throw DownloadException(
-                'YouTube recusou o bloco (HTTP ${response.statusCode}).',
-              );
-            }
-
-            final buffer = <int>[];
-            await for (final data
-                in response.timeout(const Duration(seconds: 25))) {
-              if (_canceledIds.contains(id)) {
-                throw const DownloadException('Download cancelado.');
-              }
-              buffer.addAll(data);
-            }
-
-            sink.add(buffer);
-            chunkBytes = buffer.length;
-            start += chunkBytes;
-            break; // Bloco baixado com sucesso
-          } catch (e) {
-            if (e is DownloadException) rethrow;
-            attempts++;
-            if (attempts >= 3) {
-              throw const DownloadException(
-                'Conexão instável com o YouTube após 3 tentativas.',
-              );
-            }
-            await Future<void>.delayed(const Duration(seconds: 1));
-          }
-        }
+        sink.add(chunk);
+        received += chunk.length;
 
         if (total > 0) {
-          onProgress((start / total).clamp(0.0, 1.0));
+          final percent = ((received / total) * 100).floor();
+          if (percent != lastPercent) {
+            lastPercent = percent;
+            onProgress((received / total).clamp(0.0, 1.0));
+          }
         }
-
-        if (chunkBytes == 0) break;
-        if (total == 0 && chunkBytes < chunkSize) break;
       }
 
       await sink.flush();
+      await sink.close();
+      sink = null;
 
-      if (!await file.exists() || await file.length() == 0) {
+      debugPrint('[Download] concluído: $received bytes');
+
+      if (received == 0 || !await file.exists() || await file.length() == 0) {
         throw const DownloadException('Arquivo baixado está vazio.');
       }
-    } catch (e) {
-      await sink.close();
+    } catch (e, st) {
+      debugPrint('[Download] stream YT falhou: $e\n$st');
+      try {
+        await sink?.close();
+      } catch (_) {}
       if (await file.exists()) {
         await file.delete();
       }
       rethrow;
     } finally {
-      try {
-        await sink.close();
-      } catch (_) {}
-      client.close(force: true);
+      yt.close();
     }
   }
 
@@ -418,80 +375,93 @@ class DownloadService {
       await _saveToHistory(item);
 
       final dot = check.fileName.lastIndexOf('.');
-      final title = (dot > 0 ? check.fileName.substring(0, dot) : check.fileName)
-          .replaceAll('_', ' ')
-          .trim();
+      final title =
+          (dot > 0 ? check.fileName.substring(0, dot) : check.fileName)
+              .replaceAll('_', ' ')
+              .trim();
 
       final music = Music(
         id: destPath,
-title: title,
-path: destPath,
-source: MusicSource.local,
-kind: check.kind,
-);
-return (item: item, music: music);
-} on DownloadException catch (e) {
-item = item.copyWith(
-status: _canceledIds.contains(id)
-? DownloadStatus.canceled
-: DownloadStatus.failed,
-error: e.message,
-);
-onUpdate?.call(item);
-await _saveToHistory(item);
-rethrow;
-} on DioException catch (e) {
-final canceled = CancelToken.isCancel(e);
-item = item.copyWith(
-status: canceled ? DownloadStatus.canceled : DownloadStatus.failed,
-error: canceled
-? 'Download cancelado.'
-: 'Falha no download (${e.response?.statusCode ?? "rede"}).',
-);
-onUpdate?.call(item);
-await _saveToHistory(item);
-throw DownloadException(item.error!);
-} catch (e) {
-item = item.copyWith(
-status: DownloadStatus.failed,
-error: 'Erro no download: $e',
-);
-onUpdate?.call(item);
-await _saveToHistory(item);
-throw DownloadException(item.error!);
-} finally {
-_tokens.remove(id);
-_canceledIds.remove(id);
-}
-}
-void cancel(String id) {
-_canceledIds.add(id);
-_tokens[id]?.cancel();
-}
-Future<List> loadHistory() async {
-final prefs = await SharedPreferences.getInstance();
-final raw = prefs.getString(_historyKey);
-if (raw == null || raw.isEmpty) return [];
-final list = jsonDecode(raw) as List;
-return list
-.map((e) => DownloadItem.fromJson(e as Map<String, dynamic>))
-.toList();
-}
-Future _saveToHistory(DownloadItem item) async {
-final history = await loadHistory();
-history.removeWhere((e) => e.id == item.id);
-history.insert(0, item);
-if (history.length > 50) {
-history.removeRange(50, history.length);
-}
-final prefs = await SharedPreferences.getInstance();
-await prefs.setString(
-_historyKey,
-jsonEncode(history.map((e) => e.toJson()).toList()),
-);
-}
-Future clearHistory() async {
-final prefs = await SharedPreferences.getInstance();
-await prefs.remove(_historyKey);
-}
+        title: title,
+        path: destPath,
+        source: MusicSource.local,
+        kind: check.kind,
+      );
+      return (item: item, music: music);
+    } on DownloadException catch (e) {
+      debugPrint('[Download] DownloadException: ${e.message}');
+      item = item.copyWith(
+        status: _canceledIds.contains(id)
+            ? DownloadStatus.canceled
+            : DownloadStatus.failed,
+        error: e.message,
+      );
+      onUpdate?.call(item);
+      await _saveToHistory(item);
+      rethrow;
+    } on DioException catch (e) {
+      debugPrint('[Download] DioException: $e');
+      final canceled = CancelToken.isCancel(e);
+      item = item.copyWith(
+        status: canceled ? DownloadStatus.canceled : DownloadStatus.failed,
+        error: canceled
+            ? 'Download cancelado.'
+            : 'Falha no download (${e.response?.statusCode ?? "rede"}).',
+      );
+      onUpdate?.call(item);
+      await _saveToHistory(item);
+      throw DownloadException(item.error!);
+    } catch (e, st) {
+      debugPrint('[Download] erro: $e\n$st');
+      item = item.copyWith(
+        status: DownloadStatus.failed,
+        error: 'Erro no download: $e',
+      );
+      onUpdate?.call(item);
+      await _saveToHistory(item);
+      throw DownloadException(item.error!);
+    } finally {
+      _tokens.remove(id);
+      _canceledIds.remove(id);
+    }
+  }
+
+  void cancel(String id) {
+    _canceledIds.add(id);
+    _tokens[id]?.cancel();
+  }
+
+  Future<List<DownloadItem>> loadHistory() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_historyKey);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list
+          .map((e) => DownloadItem.fromJson(e as Map<String, dynamic>))
+          .toList();
+    } catch (e) {
+      debugPrint('[Download] histórico corrompido: $e');
+      return [];
+    }
+  }
+
+  Future<void> _saveToHistory(DownloadItem item) async {
+    final history = await loadHistory();
+    history.removeWhere((e) => e.id == item.id);
+    history.insert(0, item);
+    if (history.length > 50) {
+      history.removeRange(50, history.length);
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _historyKey,
+      jsonEncode(history.map((e) => e.toJson()).toList()),
+    );
+  }
+
+  Future<void> clearHistory() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_historyKey);
+  }
 }
