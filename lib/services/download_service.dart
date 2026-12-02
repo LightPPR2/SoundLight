@@ -10,6 +10,7 @@ import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import '../models/music.dart';
 import 'youtube_service.dart';
+import 'ytdlp_service.dart';
 
 enum DownloadStatus { checking, downloading, completed, failed, canceled }
 
@@ -29,6 +30,7 @@ class UrlCheck {
   final String extension;
   final int? sizeBytes;
   final StreamInfo? ytStreamInfo;
+  final bool viaYtDlp;
 
   const UrlCheck({
     required this.uri,
@@ -37,6 +39,7 @@ class UrlCheck {
     required this.extension,
     this.sizeBytes,
     this.ytStreamInfo,
+    this.viaYtDlp = false,
   });
 }
 
@@ -179,6 +182,16 @@ class DownloadService {
 
     // YouTube primeiro (aceita link ou ID solto)
     if (YoutubeService.isYoutubeLink(text)) {
+      if (YtDlpService.available) {
+        final vid = YoutubeService.extractVideoId(text)!;
+        return UrlCheck(
+          uri: Uri.parse('https://www.youtube.com/watch?v=$vid'),
+          fileName: 'youtube_$vid.${isVideo ? 'mp4' : 'mp3'}',
+          kind: isVideo ? MediaKind.video : MediaKind.audio,
+          extension: isVideo ? 'mp4' : 'mp3',
+          viaYtDlp: true,
+        );
+      }
       try {
         final info = await YoutubeService.getStreamInfo(text, isVideo: isVideo);
         final safeTitle = _sanitize(info.title);
@@ -321,7 +334,7 @@ class DownloadService {
     final stamp = DateTime.now().microsecondsSinceEpoch;
     final id = stamp.toString();
     final dir = await _libraryDir();
-    final destPath = '${dir.path}/${stamp}_${check.fileName}';
+    var destPath = '${dir.path}/${stamp}_${check.fileName}';
 
     var item = DownloadItem(
       id: id,
@@ -337,7 +350,18 @@ class DownloadService {
     _tokens[id] = token;
 
     try {
-      if (check.ytStreamInfo != null) {
+      if (check.viaYtDlp) {
+        destPath = await YtDlpService.download(
+          url: check.uri.toString(),
+          isVideo: check.kind == MediaKind.video,
+          outDir: dir.path,
+          prefix: stamp.toString(),
+          onProgress: (p) {
+            item = item.copyWith(progress: p);
+            onUpdate?.call(item);
+          },
+        );
+      } else if (check.ytStreamInfo != null) {
         await _downloadYoutubeStream(
           streamInfo: check.ytStreamInfo!,
           destPath: destPath,
@@ -377,9 +401,11 @@ class DownloadService {
       onUpdate?.call(item);
       await _saveToHistory(item);
 
-      final dot = check.fileName.lastIndexOf('.');
+      final shownName =
+          destPath.split('/').last.replaceFirst(RegExp(r'^\d+_'), '');
+      final dot = shownName.lastIndexOf('.');
       final title =
-          (dot > 0 ? check.fileName.substring(0, dot) : check.fileName)
+          (dot > 0 ? shownName.substring(0, dot) : shownName)
               .replaceAll('_', ' ')
               .trim();
 
