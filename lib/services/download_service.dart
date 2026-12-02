@@ -272,7 +272,10 @@ class DownloadService {
 
       debugPrint('[Download] iniciando stream YT ($total bytes) -> $destPath');
 
-      await for (final chunk in yt.videos.streamsClient.get(streamInfo)) {
+      await for (final chunk in yt.videos.streamsClient
+          .get(streamInfo)
+          .timeout(const Duration(seconds: 20))) {
+        if (received == 0) debugPrint('[Download] primeiro chunk recebido');
         if (_canceledIds.contains(id)) {
           throw const DownloadException('Download cancelado.');
         }

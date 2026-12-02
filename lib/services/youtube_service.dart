@@ -72,7 +72,9 @@ class YoutubeService {
       // Título
       var title = 'youtube_$videoId';
       try {
-        final video = await yt.videos.get(videoId);
+        final video = await yt.videos
+            .get(videoId)
+            .timeout(const Duration(seconds: 10));
         if (video.title.trim().isNotEmpty) title = video.title.trim();
       } catch (e) {
         debugPrint('[YT] título falhou: $e');
@@ -94,7 +96,7 @@ class YoutubeService {
           final m = await yt.videos.streamsClient.getManifest(
             videoId,
             ytClients: [client],
-          );
+          ).timeout(const Duration(seconds: 20));
           if (m.audioOnly.isNotEmpty || m.muxed.isNotEmpty) {
             manifest = m;
             debugPrint(
